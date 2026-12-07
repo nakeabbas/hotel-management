@@ -15,12 +15,20 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 
-/** End-to-end through the web layer against a real MySQL (Flyway + Hibernate mappings). */
+/**
+ * End-to-end through the web layer against a real MySQL (Flyway + Hibernate mappings).
+ * <p>
+ * {@code @Transactional} rolls each test back, so every test starts from the same Flyway-migrated
+ * database. Without it the seed rows from one test survive into the next and the room number
+ * (or email) unique constraints fail on the second test.
+ */
+@Transactional
 class ReservationApiTest extends IntegrationTestBase {
 
     @Autowired

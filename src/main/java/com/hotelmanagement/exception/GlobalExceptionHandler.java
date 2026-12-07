@@ -4,6 +4,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -38,6 +39,20 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     ProblemDetail handleBusinessRule(BusinessRuleException ex) {
         ProblemDetail problem = problem(HttpStatus.CONFLICT, ex.getMessage(), "business-rule-violation");
         problem.setProperty("rule", ex.getRule());
+        return problem;
+    }
+
+    /**
+     * A unique constraint can still fire when two requests race past the service's own pre-check
+     * (two clerks creating room 101 at the same moment). Map it to the same 409 a duplicate gets
+     * rather than a 500 with a stack trace.
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    ProblemDetail handleDataIntegrityViolation(DataIntegrityViolationException ex) {
+        log.warn("Constraint violation: {}", ex.getMostSpecificCause().getMessage());
+        ProblemDetail problem = problem(HttpStatus.CONFLICT,
+                "The value conflicts with an existing record", "constraint-violation");
+        problem.setProperty("rule", "constraint-violation");
         return problem;
     }
 
