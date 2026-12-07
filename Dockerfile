@@ -2,7 +2,7 @@
 
 # ---- Stage 1: build -------------------------------------------------------------------
 # Runs on the build machine/runner; the JDK and Maven never reach the final image.
-FROM maven:3.9-eclipse-temurin-17 AS build
+FROM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /workspace
 
 # Dependencies first, in their own layer: they are re-downloaded only when pom.xml changes.
