@@ -1,0 +1,109 @@
+name: Deploy to AWS
+
+# Manual only: it touches a real server and needs an environment's approval.
+on:
+  workflow_dispatch:
+    inputs:
+      image-tag:
+        description: 'Image tag to deploy (e.g. sha-1a2b3c4)'
+        required: true
+        default: latest
+      confirm:
+        description: 'Type deploy to confirm'
+        required: true
+        default: ''
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  id-token: write        # OIDC: no long-lived AWS keys in GitHub
+  contents: read
+
+env:
+  ECR_REGION: ${{ vars.AWS_REGION }}
+  ECR_REPOSITORY: hotel-management
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require explicit confirmation
+        if: github.event.inputs.confirm != 'deploy'
+        run: |
+          echo "::error::Type deploy in the confirm field to run a production deployment."
+          exit 1
+
+  deploy:
+    needs: guard
+    runs-on: ubuntu-latest
+    # Create this environment in the repo settings and add required reviewers:
+    # Settings ▸ Environments ▸ production ▸ Required reviewers.
+    environment: production
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.ECR_REGION }}
+
+      - name: Log in to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Pull, retag and push the tested image to ECR
+        run: |
+          set -euo pipefail
+          SRC="ghcr.io/${{ github.repository }}:${{ inputs.image-tag }}"
+          ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
+          DEST="${ACCOUNT}.dkr.ecr.${ECR_REGION}.amazonaws.com/${ECR_REPOSITORY}:${{ inputs.image-tag }}"
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "$SRC"
+          docker tag "$SRC" "$DEST"
+          docker push "$DEST"
+          echo "IMAGE=${DEST}" >> "$GITHUB_ENV"
+
+      # Two ways to run the image; pick one by sending DEPLOY_TARGET=k8s or ec2.
+      - name: Deploy to Kubernetes (k3s on EC2)
+        if: vars.DEPLOY_TARGET == 'k8s'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            sudo k3s kubectl -n hotel set image deploy/hotel-management \
+              hotel-management="${{ env.IMAGE }}"
+            sudo k3s kubectl -n hotel rollout status deploy/hotel-management --timeout=180s
+
+      - name: Deploy to a single EC2 instance (docker compose)
+        if: vars.DEPLOY_TARGET == 'ec2'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            cd /opt/hotel
+            echo "IMAGE=${{ env.IMAGE }}" > .env.image
+            docker compose pull app
+            docker compose up -d --no-deps app
+            docker image prune -f
+
+      - name: Health check the running app
+        run: |
+          set -euo pipefail
+          URL="${{ secrets.PUBLIC_HEALTH_URL }}"   # e.g. https://hotel.example.com/actuator/health
+          for i in $(seq 1 30); do
+            if curl -fsS "$URL" | grep -q '"status":"UP"'; then
+              echo "Application is UP"; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Health check failed after 5 minutes"; exit 1

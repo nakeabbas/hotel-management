@@ -1,0 +1,65 @@
+# ---- Application -------------------------------------------------------------
+image:
+  repository: ghcr.io/nakeabbas/hotel-management
+  tag: latest
+  pullPolicy: IfNotPresent
+
+replicaCount: 2
+
+# JWT secret and DB password come from a Secret you create yourself:
+#   kubectl -n hotel create secret generic hotel-secrets \
+#     --from-literal=JWT_SECRET="$(openssl rand -base64 48)" \
+#     --from-literal=DB_PASSWORD='...' --from-literal=MYSQL_ROOT_PASSWORD='...'
+existingSecret: hotel-secrets
+
+config:
+  springProfile: prod
+  dbHost: hotel-management-mysql
+  dbName: hotel_management
+  dbUsername: hotel
+  publicUrl: https://hotel.example.com
+
+# ---- Resources & probes ------------------------------------------------------
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 768Mi
+
+probes:
+  path: /actuator/health/liveness
+  readyPath: /actuator/health/readiness
+  initialDelaySeconds: 40
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 6
+  targetCpuUtilization: 70
+
+# ---- MySQL -------------------------------------------------------------------
+# Bitnami MySQL for a real cluster. For a single-node k3s lab, run MySQL outside the
+# chart (Docker or RDS) and set config.dbHost to that address instead.
+mysql:
+  enabled: true
+  auth:
+    database: hotel_management
+    username: hotel
+    existingSecret: hotel-secrets
+  primary:
+    persistence:
+      size: 8Gi
+
+# ---- Networking --------------------------------------------------------------
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: nginx
+  host: hotel.example.com
+  tls: false
+  annotations: {}

@@ -18,7 +18,7 @@ import org.hibernate.annotations.SQLRestriction;
 @Getter
 @Entity
 @Table(name = "room", uniqueConstraints = @UniqueConstraint(name = "uk_room_number", columnNames = "number"))
-@SQLDelete(sql = "UPDATE room SET deleted = true WHERE id = ? AND version = ?")
+@SQLDelete(sql = "UPDATE room SET deleted = true WHERE id = ?")
 @SQLRestriction("deleted = false")
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Room extends BaseEntity {

@@ -1,0 +1,13 @@
+# Automatic HTTPS (Let's Encrypt) for the domain in $DOMAIN; http://<ec2-ip> also works
+# until DNS points at the instance, but then TLS is skipped (Caddy's local/self-signed cert).
+{$DOMAIN} {
+    encode zstd gzip
+    reverse_proxy app:8080
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options nosniff
+        Referrer-Policy no-referrer
+        -Server
+    }
+}
