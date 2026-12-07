@@ -8,6 +8,17 @@ updates:
     groups:
       spring-boot:
         patterns: ['org.springframework.boot:*', 'org.springframework:*']
+    ignore:
+      # Spring Boot 4 is a major upgrade (Spring Framework 7, Java 17 baseline changes, Jakarta
+      # updates): it must be done deliberately, not as a bot PR that sneaks into a deploy.
+      - dependency-name: org.springframework.boot:spring-boot-starter-parent
+        update-types: ['version-update:semver-major']
+      # springdoc 3.x targets Spring Boot 4; keep 2.x until Boot is upgraded.
+      - dependency-name: org.springdoc:springdoc-openapi-starter-webmvc-ui
+        update-types: ['version-update:semver-major']
+      # jjwt 0.13 drops deprecated APIs; migrate deliberately.
+      - dependency-name: io.jsonwebtoken:jjwt-api
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: github-actions
     directory: /
@@ -18,3 +29,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # The runtime and build images must stay on the JDK the project targets (17).
+      - dependency-name: 'eclipse-temurin'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'maven'
+        update-types: ['version-update:semver-major']
