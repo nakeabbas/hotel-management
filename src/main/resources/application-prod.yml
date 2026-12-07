@@ -1,0 +1,19 @@
+spring:
+  jpa:
+    show-sql: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+logging:
+  level:
+    root: WARN
+    com.hotelmanagement: INFO
+
+app:
+  security:
+    bootstrap-admin:
+      enabled: false              # create the first admin with a migration or the CLI, not from config
