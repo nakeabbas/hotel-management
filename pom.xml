@@ -22,7 +22,7 @@
         <!-- The wrapper this project ships; Dependabot's apache-maven PRs target this property. -->
         <maven.version>3.10.2</maven.version>
         <jjwt.version>0.12.7</jjwt.version>
-        <springdoc.version>2.8.13</springdoc.version>
+        <springdoc.version>2.10.1</springdoc.version>
     </properties>
 
     <dependencies>
