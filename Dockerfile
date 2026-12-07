@@ -15,7 +15,7 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests package
 # ---- Stage 2: runtime -----------------------------------------------------------------
 # JRE only (~190 MB) instead of the full JDK image, and a non-root user: smaller image and a
 # container that cannot write to its own binaries.
-FROM eclipse-temurin:17-jre-alpine AS runtime
+FROM eclipse-temurin:25-jre-alpine AS runtime
 
 # wget is used by the HEALTHCHECK; tzdata keeps log timestamps readable.
 RUN apk add --no-cache wget tzdata \
