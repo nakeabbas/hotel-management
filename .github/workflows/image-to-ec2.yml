@@ -3,17 +3,20 @@ name: Build image and run on EC2
 # The minimal pipeline: one image, one server, nothing else.
 #   1. dev.yml has already built and tested the code (this workflow only runs after it passes)
 #   2. build the Docker image and push it to GitHub Container Registry (GHCR)
-#   3. SSH into the EC2 instance, pull that exact image and run it (with memory limits)
+#   3. the self-hosted runner on the instance pulls that exact image and restarts the app
 #   4. check /actuator/health until it answers UP
 #
-# Required repository configuration (Settings > Secrets and variables > Actions):
-#   secrets:  EC2_HOST, EC2_USER, EC2_SSH_KEY
-#   vars:     EC2_APP_PORT (optional, default 8080), EC2_HOST_KEY (optional)
-# Optional: secret GHCR_TOKEN (a PAT with read:packages) + var GHCR_USER (the PAT's owner).
-#           Without them the job's own GITHUB_TOKEN is used to pull, which is enough
-#           when the package belongs to this repository.
+# The deploy job runs ON the instance, so there is no SSH from GitHub and no private key in a
+# secret. Register the runner once with deploy/ec2/register-runner.sh (label: ec2).
 #
-# Server prerequisites (one-off, see notes): 2 GB swap file, hotel-db with memory limits.
+# Required repository configuration (Settings > Secrets and variables > Actions):
+#   vars:     EC2_APP_PORT (optional, default 8080)
+#   optional: secret GHCR_TOKEN (a PAT with read:packages) + var GHCR_USER, when the package
+#             belongs to a different repository than this one. Otherwise the job's own
+#             GITHUB_TOKEN reads it.
+#
+# Server prerequisites (one-off): Docker, 2 GB swap file, /opt/hotel/.env, hotel-db on
+# 127.0.0.1:3306, and the self-hosted runner registered.
 
 on:
   workflow_run:
@@ -98,118 +101,36 @@ jobs:
   run-on-ec2:
     name: Run image on EC2
     needs: build-image
-    runs-on: ubuntu-latest
+    # A self-hosted runner registered on the instance itself (label: ec2). The job runs *on*
+    # the server, so there is no SSH and no deploy key to keep in a secret: the steps talk to
+    # Docker locally. Register it once with deploy/ec2/register-runner.sh.
+    runs-on: [self-hosted, ec2]
     environment: production
     env:
       APP_PORT: ${{ vars.EC2_APP_PORT || '8080' }}
       IMAGE: ${{ needs.build-image.outputs.image }}
       TAG: ${{ needs.build-image.outputs.tag }}
-      EC2_HOST: ${{ secrets.EC2_HOST }}
-      EC2_USER: ${{ secrets.EC2_USER }}
     steps:
-      - name: Check the SSH details are configured
+      - name: Check the runner sees Docker
         run: |
-          missing=""
-          [ -z "${{ secrets.EC2_HOST }}" ] && missing="$missing EC2_HOST"
-          [ -z "${{ secrets.EC2_USER }}" ] && missing="$missing EC2_USER"
-          [ -z "${{ secrets.EC2_SSH_KEY }}" ] && missing="$missing EC2_SSH_KEY"
-          if [ -n "$missing" ]; then
-            echo "::error::Missing repository secrets:$missing (Settings > Secrets and variables > Actions)"
-            exit 1
-          fi
+          command -v docker >/dev/null || { echo "::error::Docker is not installed on this runner"; exit 1; }
+          docker version --format '{{.Server.Version}}'
+          free -m
 
-      # The key is written to a file rather than handed to ssh-agent: the agent step reported
-      # success without loading an identity (ssh-add -l was empty), and the handshake then had
-      # nothing to offer. A 0600 file given to ssh -i is the same check that works locally.
-      - name: Write the deploy key
+      - name: Pull and run the image
         env:
-          KEY: ${{ secrets.EC2_SSH_KEY }}
+          # The job's own token: the package belongs to this repository, so it can read it.
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          umask 077
-          printf '%s\n' "$KEY" > "$RUNNER_TEMP/deploy_key"
-          chmod 600 "$RUNNER_TEMP/deploy_key"
-          ssh-keygen -y -f "$RUNNER_TEMP/deploy_key" >/dev/null && echo "key file is a valid private key"
-
-      # The host key is learned from the host in EC2_HOST itself, then verified on the real
-      # connection. A hard-coded entry failed with "No ED25519 host key is known" whenever the
-      # secret held an IP or another name for the same machine.
-      # If the repository variable EC2_HOST_KEY is set (a full known_hosts line for EC2_HOST),
-      # it is used instead: pinning is safer than trusting whatever key answers the scan.
-      # The scan is retried, because a busy instance times out the banner here too.
-      - name: Trust the host key
-        env:
-          PINNED_KEY: ${{ vars.EC2_HOST_KEY }}
-        run: |
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          if [ -n "$PINNED_KEY" ]; then
-            printf '%s\n' "$PINNED_KEY" >> ~/.ssh/known_hosts
-            echo "using the pinned host key from EC2_HOST_KEY"
-          else
-            for attempt in 1 2 3; do
-              if ssh-keyscan -T 30 -t ed25519,ecdsa,rsa "$EC2_HOST" > /tmp/hk 2>/dev/null && [ -s /tmp/hk ]; then
-                cat /tmp/hk >> ~/.ssh/known_hosts
-                echo "host key learned (attempt $attempt)"
-                break
-              fi
-              echo "ssh-keyscan got no answer (attempt $attempt/3), retrying in 20s..."
-              sleep 20
-            done
-            [ -s /tmp/hk ] || { echo "::error::Could not read the host key of $EC2_HOST - is the instance up, and port 22 open to GitHub runners?"; exit 1; }
-          fi
-          chmod 600 ~/.ssh/known_hosts
-          echo "host keys on file:"; ssh-keygen -lf ~/.ssh/known_hosts || true
-
-      # One ssh helper for every step: longer connect timeout, and up to 3 attempts when the
-      # *connection* fails (exit 255, e.g. "timed out during banner exchange" on a busy box).
-      # A failing remote command is not retried.
-      - name: Install the ssh helper
-        run: |
-          mkdir -p "$RUNNER_TEMP/bin"
-          cat > "$RUNNER_TEMP/bin/ssh-ec2" <<'EOF'
-          #!/usr/bin/env bash
-          # usage: ssh-ec2 [--stdin-file FILE] <remote command>
-          set -uo pipefail
-          input=/dev/null
-          if [ "${1:-}" = "--stdin-file" ]; then input="$2"; shift 2; fi
-          for attempt in 1 2 3; do
-            ssh -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-                -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=10 -o ServerAliveCountMax=6 \
-                "$EC2_USER@$EC2_HOST" "$@" < "$input"
-            rc=$?
-            [ "$rc" -ne 255 ] && exit "$rc"
-            echo "SSH connection failed (attempt $attempt/3), retrying in 20s..." >&2
-            sleep 20
-          done
-          exit 255
-          EOF
-          chmod +x "$RUNNER_TEMP/bin/ssh-ec2"
-          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-
-      - name: Pull and run the image on the server
-        env:
-          # A PAT if you set one, otherwise this job's own token (valid only while the job runs).
-          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
-          GHCR_USER: ${{ vars.GHCR_USER || github.actor }}
-        run: |
-          cat > "$RUNNER_TEMP/remote-deploy.sh" <<'REMOTE'
           set -euo pipefail
-          # Docker must be there (deploy/ec2/user-data.sh installs it on first boot).
-          command -v docker >/dev/null || { echo "Docker is not installed on this instance"; exit 1; }
-
-          echo "--- memory before deploy"; free -m
-          swap_mb=$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo)
-          [ "$swap_mb" -gt 0 ] || echo "::warning::No swap on the instance - a 1 GB box can run out of memory and stop answering SSH"
-
-          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker pull "$IMAGE:$TAG"
           docker logout ghcr.io >/dev/null 2>&1 || true
 
           docker rm -f hotel-app >/dev/null 2>&1 || true
-          # --network host: the database runs on the instance itself (hotel-db on 127.0.0.1:3306),
-          # so the app reaches it as localhost instead of needing a Docker network.
-          # --memory caps the container so it can never starve MySQL or sshd; the JVM sizes its
-          # heap from that cap (65% of 450 MB = ~290 MB heap). SerialGC has the smallest footprint.
+          # --network host: the database runs on this instance (hotel-db on 127.0.0.1:3306),
+          # so the app reaches it as localhost. --memory keeps it from starving MySQL or the
+          # runner; the JVM sizes its heap from that cap.
           docker run -d --name hotel-app --restart unless-stopped \
             --network host \
             --memory=450m --memory-swap=900m \
@@ -217,27 +138,23 @@ jobs:
             --env-file /opt/hotel/.env \
             "$IMAGE:$TAG"
 
-          # Keep the small disk from filling up with old images (anything unused for 3 days).
           docker image prune -af --filter "until=72h" >/dev/null || true
-
-          echo "started $IMAGE:$TAG on port $PORT"
+          echo "started $IMAGE:$TAG on port $APP_PORT"
           docker ps --filter name=hotel-app --format '{{.Status}}'
-          REMOTE
-
-          ssh-ec2 --stdin-file "$RUNNER_TEMP/remote-deploy.sh" \
-            "TAG='$TAG' IMAGE='$IMAGE' PORT='$APP_PORT' GHCR_USER='$GHCR_USER' GHCR_TOKEN='$GHCR_TOKEN' bash -s"
 
       - name: Wait for the application to report healthy
         run: |
+          set -uo pipefail
           for i in $(seq 1 30); do
-            state=$(ssh-ec2 "curl -fsS http://127.0.0.1:$APP_PORT/actuator/health 2>/dev/null | grep -o '\"status\":\"[A-Z]*\"' | head -1" || true)
+            state=$(curl -fsS "http://127.0.0.1:$APP_PORT/actuator/health" 2>/dev/null | grep -o '"status":"[A-Z]*"' | head -1 || true)
             echo "attempt $i: ${state:-no answer yet}"
             if [ "$state" = '"status":"UP"' ]; then
-              ssh-ec2 "free -m; docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'" || true
+              docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' || true
               exit 0
             fi
             sleep 10
           done
           echo "::error::The application did not become healthy within 5 minutes"
-          ssh-ec2 "docker logs --tail 100 hotel-app; free -m" || true
+          docker logs --tail 100 hotel-app || true
+          free -m
           exit 1
