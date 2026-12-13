@@ -94,10 +94,17 @@ jobs:
             exit 1
           fi
 
-      - name: Start an SSH agent
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.EC2_SSH_KEY }}
+      # The key is written to a file rather than handed to ssh-agent: the agent step reported
+      # success without loading an identity (ssh-add -l was empty), and the handshake then had
+      # nothing to offer. A 0600 file given to ssh -i is the same check that works locally.
+      - name: Write the deploy key
+        env:
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/deploy_key"
+          chmod 600 "$RUNNER_TEMP/deploy_key"
+          ssh-keygen -y -f "$RUNNER_TEMP/deploy_key" >/dev/null && echo "key file is a valid private key"
 
       - name: Diagnose the key (shape only, never the value)
         env:
@@ -123,7 +130,7 @@ jobs:
           TAG: ${{ needs.build-image.outputs.tag }}
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
-          ssh -o StrictHostKeyChecking=yes "$USER@$HOST" \
+          ssh -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$USER@$HOST" \
             "TAG='$TAG' IMAGE='$IMAGE' PORT='$APP_PORT' GHCR_TOKEN='$GHCR_TOKEN' bash -s" <<'REMOTE'
             set -euo pipefail
             # Docker must be there (deploy/ec2/user-data.sh installs it on first boot).
@@ -150,12 +157,12 @@ jobs:
           USER: ${{ secrets.EC2_USER }}
         run: |
           for i in $(seq 1 30); do
-            state=$(ssh "$USER@$HOST" \
+            state=$(ssh -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes "$USER@$HOST" \
               "curl -fsS http://127.0.0.1:$APP_PORT/actuator/health 2>/dev/null | grep -o '\"status\":\"[A-Z]*\"' | head -1" || true)
             echo "attempt $i: ${state:-no answer yet}"
             [ "$state" = '"status":"UP"' ] && exit 0
             sleep 10
           done
           echo "::error::The application did not become healthy within 5 minutes"
-          ssh "$USER@$HOST" "docker logs --tail 100 hotel-app" || true
+          ssh -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes "$USER@$HOST" "docker logs --tail 100 hotel-app" || true
           exit 1
