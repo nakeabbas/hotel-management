@@ -121,7 +121,9 @@ jobs:
       - name: Check the handshake and trust the host key
         run: |
           mkdir -p ~/.ssh
-          ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+          # Must never abort the step: on a host that answers slowly ssh-keyscan exits non-zero
+          # and, under `bash -e`, killed the step before ssh was ever attempted.
+          ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null || true
           ssh -vv -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes \
             -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
             "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" true 2>&1 \
