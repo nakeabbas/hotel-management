@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Deploy the latest image on the instance itself. Run as: sudo hotel-deploy [tag]
+#
+# This is the fallback that needs no GitHub secret: the instance pulls, GitHub only builds.
+# Install once (from the instance, or over SSH):
+#   sudo install -m 755 deploy/ec2/hotel-deploy /usr/local/bin/hotel-deploy
+set -euo pipefail
+
+IMAGE=ghcr.io/nakeabbas/hotel-management:${1:-latest}
+ENV_FILE=/opt/hotel/.env
+
+[ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE (DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET)"; exit 1; }
+docker ps --format '{{.Names}}' | grep -qx hotel-db || {
+  echo "warning: no hotel-db container; the app will start but cannot reach MySQL"
+}
+
+echo "pulling $IMAGE"
+docker pull "$IMAGE"
+
+echo "restarting hotel-app"
+docker rm -f hotel-app >/dev/null 2>&1 || true
+# --network host: the database is on this host, reachable as 127.0.0.1:3306.
+docker run -d --name hotel-app --restart unless-stopped \
+  --network host --env-file "$ENV_FILE" "$IMAGE"
+
+echo "waiting for the health endpoint"
+for i in $(seq 1 30); do
+  state=$(curl -fsS http://127.0.0.1:8080/actuator/health 2>/dev/null || true)
+  echo "  attempt $i: ${state:-no answer yet}"
+  case "$state" in *'"status":"UP"'*) echo "deployed $IMAGE"; exit 0;; esac
+  sleep 5
+done
+
+echo "did not become healthy; last 40 log lines:"
+docker logs --tail 40 hotel-app
+exit 1
