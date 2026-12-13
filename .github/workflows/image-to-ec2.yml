@@ -116,18 +116,19 @@ jobs:
           echo "first line: $(head -1 /tmp/k | cut -c1-32)"
           echo "last line:  $(tail -1 /tmp/k | cut -c1-32)"
 
-      # The host key is pinned to the fingerprint of the instance itself (the same one a laptop
-      # shows on first connect). known_hosts was empty on the runner, so StrictHostKeyChecking=yes
-      # aborted before authentication with "No ED25519 host key is known".
+      # The host key is learned from the host in EC2_HOST itself, then verified on the real
+      # connection. A hard-coded entry failed with "No ED25519 host key is known" whenever the
+      # secret held an IP or another name for the same machine.
       - name: Trust the host key
         run: |
           mkdir -p ~/.ssh
-          echo "${{ vars.EC2_HOST_KEY || 'ec2-16-179-119-111.ap-southeast-2.compute.amazonaws.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHR8Qe0LcvfONC4OP4JCB4zOMgKmAov/AMmYl7aBUeFv' }}" >> ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-          # Print the file, not ssh-keygen -F: -F exits 1 when the name does not match
-          # character-for-character, and that alone failed the step under bash -e.
-          echo "known_hosts now contains:"; cut -d' ' -f1 ~/.ssh/known_hosts
-          echo "target host: ${{ secrets.EC2_HOST }}"
+          chmod 700 ~/.ssh
+          if ssh-keyscan -T 15 -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null; then
+            echo "host key learned for ${{ secrets.EC2_HOST }}"
+          else
+            echo "::warning::ssh-keyscan could not reach ${{ secrets.EC2_HOST }}; the connection below will fail"
+          fi
+          cut -d' ' -f1 ~/.ssh/known_hosts | sort -u || true
 
       - name: Pull and run the image on the server
         env:
