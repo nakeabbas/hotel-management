@@ -123,10 +123,11 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          if ssh-keyscan -T 15 -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null; then
-            echo "host key learned for ${{ secrets.EC2_HOST }}"
+          if ssh-keyscan -T 15 -H "${{ secrets.EC2_HOST }}" > /tmp/hk 2>/dev/null && [ -s /tmp/hk ]; then
+            cat /tmp/hk >> ~/.ssh/known_hosts
+            echo "host key learned"
           else
-            echo "::warning::ssh-keyscan could not reach ${{ secrets.EC2_HOST }}; the connection below will fail"
+            echo "::warning::ssh-keyscan returned nothing for the target host; the connection below will fail"
           fi
           cut -d' ' -f1 ~/.ssh/known_hosts | sort -u || true
 
