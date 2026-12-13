@@ -99,6 +99,18 @@ jobs:
         with:
           ssh-private-key: ${{ secrets.EC2_SSH_KEY }}
 
+      - name: Diagnose the key (shape only, never the value)
+        env:
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          printf '%s' "$KEY" > /tmp/k
+          echo "bytes:      $(wc -c < /tmp/k)"
+          echo "lines:      $(wc -l < /tmp/k)"
+          echo "first line: $(head -1 /tmp/k | cut -c1-32)"
+          echo "last line:  $(tail -1 /tmp/k | cut -c1-32)"
+          echo "ssh identities loaded:"
+          ssh-add -l || true
+
       - name: Trust the host key
         run: |
           mkdir -p ~/.ssh
