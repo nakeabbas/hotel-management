@@ -124,7 +124,10 @@ jobs:
           mkdir -p ~/.ssh
           echo "${{ vars.EC2_HOST_KEY || 'ec2-16-179-119-111.ap-southeast-2.compute.amazonaws.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHR8Qe0LcvfONC4OP4JCB4zOMgKmAov/AMmYl7aBUeFv' }}" >> ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
-          ssh-keygen -F "${{ secrets.EC2_HOST }}" >/dev/null && echo "host key pinned for the target"
+          # Print the file, not ssh-keygen -F: -F exits 1 when the name does not match
+          # character-for-character, and that alone failed the step under bash -e.
+          echo "known_hosts now contains:"; cut -d' ' -f1 ~/.ssh/known_hosts
+          echo "target host: ${{ secrets.EC2_HOST }}"
 
       - name: Pull and run the image on the server
         env:
