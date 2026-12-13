@@ -1,4 +1,4 @@
-name: CI
+name: Dev build (CI)
 
 on:
   push:

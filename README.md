@@ -2,27 +2,41 @@
 
 ## CI/CD and deployment
 
-Everything for the pipeline lives in the repo; nothing is clicked by hand except the first AWS setup.
+### The simple path: one image, one EC2 instance
+
+`image-to-ec2.yml` does the whole job and needs three secrets:
 
 ```
 push to main
    |
-   +- CI (ci.yml)                      build + unit tests on JDK 17, jar artifact
-   |    +- integration job             ReservationApiTest against MySQL 8.4 (Testcontainers)
-   |
-   +- Publish image (docker-publish.yml)   runs only after CI succeeds
-        +- ghcr.io/nakeabbas/hotel-management:sha-<commit>, :main, :latest
-             |
-             +- Deploy (deploy.yml, manual + approval)   same image, now tagged in ECR
-                  +- EC2: docker compose   OR   k3s: kubectl set image
-                       +- health check /actuator/health
+   +- Dev build (dev.yml)              compile + unit tests, integration test on MySQL
+   |     |
+   |     +- Build image and run on EC2 (image-to-ec2.yml)   only after Dev build passes
+   |           +- docker build  ->  ghcr.io/nakeabbas/hotel-management:<sha> and :latest
+   |           +- ssh into EC2  ->  docker pull, docker rm -f hotel-app, docker run
+   |           +- poll /actuator/health until it says UP, else fail and print the log tail
 ```
+
+| Repository setting | Kind | Value |
+|---|---|---|
+| `EC2_HOST` | secret | public DNS or IP of the instance |
+| `EC2_USER` | secret | `ubuntu` (Ubuntu AMI) / `ec2-user` (Amazon Linux) |
+| `EC2_SSH_KEY` | secret | the **private** key, whole `.pem` file contents, including the BEGIN/END lines |
+| `EC2_APP_PORT` | variable (optional) | port the container listens on, default `8080` |
+| `GHCR_TOKEN` | secret (optional) | only for a **private** GHCR package: a PAT with `read:packages` |
+
+The instance needs: Docker installed (`deploy/ec2/user-data.sh` does it on first boot), a
+`/opt/hotel/.env` file with `SPRING_PROFILES_ACTIVE`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`,
+`JWT_SECRET` (and MySQL reachable from the container), and a security group allowing 22 from
+GitHub's runners plus 80/443 if you put Caddy in front.
+
+### The full path: promote the same image to ECR, then EC2 or k3s
 
 ### Workflows
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `.github/workflows/ci.yml` | push / PR to `main` | `./mvnw verify` (unit tests), packages the jar, uploads it; a second job runs `ReservationApiTest` on a MySQL container |
+| `.github/workflows/dev.yml` | push / PR to `main` | `./mvnw verify` (unit tests), packages the jar, uploads it; a second job runs `ReservationApiTest` on a MySQL container |
 | `.github/workflows/docker-publish.yml` | after CI succeeds on `main`, or a `v*` tag | builds the `Dockerfile` with layer cache, pushes to GHCR |
 | `.github/workflows/deploy.yml` | manual, `production` environment approval | AWS OIDC login, copies the tested image to ECR, `kubectl set image` or `docker compose pull && up`, health check |
 | `.github/dependabot.yml` | weekly | PRs for Maven, GitHub Actions and Docker base-image updates |
