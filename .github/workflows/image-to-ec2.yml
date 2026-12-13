@@ -115,13 +115,18 @@ jobs:
           echo "lines:      $(wc -l < /tmp/k)"
           echo "first line: $(head -1 /tmp/k | cut -c1-32)"
           echo "last line:  $(tail -1 /tmp/k | cut -c1-32)"
-          echo "ssh identities loaded:"
-          ssh-add -l || true
 
-      - name: Trust the host key
+      # If the key file is valid but the handshake is refused, print what ssh itself thinks:
+      # -vv shows which key was offered and the server's own rejection reason.
+      - name: Check the handshake and trust the host key
         run: |
           mkdir -p ~/.ssh
           ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -vv -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+            "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" true 2>&1 \
+            | grep -E "Connecting to|Remote protocol|Server host key|Offering|Authentications that can continue|Authenticated|Permission denied|Load key|bad permissions|identity file" \
+            | head -20 || true
 
       - name: Pull and run the image on the server
         env:
