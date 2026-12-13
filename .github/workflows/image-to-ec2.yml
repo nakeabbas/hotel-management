@@ -147,8 +147,10 @@ jobs:
 
             docker pull "$IMAGE:$TAG"
             docker rm -f hotel-app >/dev/null 2>&1 || true
+            # --network host: the database runs on the instance itself (hotel-db on 127.0.0.1:3306),
+            # so the app reaches it as localhost instead of needing a Docker network.
             docker run -d --name hotel-app --restart unless-stopped \
-              -p "127.0.0.1:$PORT:$PORT" \
+              --network host \
               --env-file /opt/hotel/.env \
               "$IMAGE:$TAG"
 
