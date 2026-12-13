@@ -116,19 +116,15 @@ jobs:
           echo "first line: $(head -1 /tmp/k | cut -c1-32)"
           echo "last line:  $(tail -1 /tmp/k | cut -c1-32)"
 
-      # If the key file is valid but the handshake is refused, print what ssh itself thinks:
-      # -vv shows which key was offered and the server's own rejection reason.
-      - name: Check the handshake and trust the host key
+      # The host key is pinned to the fingerprint of the instance itself (the same one a laptop
+      # shows on first connect). known_hosts was empty on the runner, so StrictHostKeyChecking=yes
+      # aborted before authentication with "No ED25519 host key is known".
+      - name: Trust the host key
         run: |
           mkdir -p ~/.ssh
-          # Must never abort the step: on a host that answers slowly ssh-keyscan exits non-zero
-          # and, under `bash -e`, killed the step before ssh was ever attempted.
-          ssh-keyscan -H "${{ secrets.EC2_HOST }}" >> ~/.ssh/known_hosts 2>/dev/null || true
-          ssh -vv -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes -o BatchMode=yes \
-            -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
-            "${{ secrets.EC2_USER }}@${{ secrets.EC2_HOST }}" true 2>&1 \
-            | grep -E "Connecting to|Remote protocol|Server host key|Offering|Authentications that can continue|Authenticated|Permission denied|Load key|bad permissions|identity file" \
-            | head -20 || true
+          echo "${{ vars.EC2_HOST_KEY || 'ec2-16-179-119-111.ap-southeast-2.compute.amazonaws.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHR8Qe0LcvfONC4OP4JCB4zOMgKmAov/AMmYl7aBUeFv' }}" >> ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          ssh-keygen -F "${{ secrets.EC2_HOST }}" >/dev/null && echo "host key pinned for the target"
 
       - name: Pull and run the image on the server
         env:
@@ -137,7 +133,7 @@ jobs:
           TAG: ${{ needs.build-image.outputs.tag }}
           GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
-          ssh -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$USER@$HOST" \
+          ssh -i "$RUNNER_TEMP/deploy_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o BatchMode=yes "$USER@$HOST" \
             "TAG='$TAG' IMAGE='$IMAGE' PORT='$APP_PORT' GHCR_TOKEN='$GHCR_TOKEN' bash -s" <<'REMOTE'
             set -euo pipefail
             # Docker must be there (deploy/ec2/user-data.sh installs it on first boot).
