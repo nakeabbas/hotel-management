@@ -1,0 +1,102 @@
+name: Deploy to EC2 (dev)
+
+# Every push to main: build the Docker image, push it to GitHub Container Registry,
+# then SSH into EC2, stop the old container and start the new one.
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write   # lets GITHUB_TOKEN push the image to ghcr.io
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # ghcr.io image names must be lowercase
+      - name: Set image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:latest" >> "$GITHUB_ENV"
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The Dockerfile builds the jar itself, so no Java setup is needed here
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}
+
+      - name: Deploy on EC2
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            IMAGE="${{ env.IMAGE }}"
+            DB_PASSWORD="${{ secrets.DB_PASSWORD }}"
+
+            echo "==> Pulling new image"
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            docker pull "$IMAGE"
+
+            echo "==> Making sure MySQL is running"
+            docker network create hotel-net 2>/dev/null || true
+            if [ -z "$(docker ps -aq -f name=^hotel-mysql$)" ]; then
+              docker run -d --name hotel-mysql \
+                --network hotel-net \
+                --restart unless-stopped \
+                -e MYSQL_ROOT_PASSWORD="$DB_PASSWORD" \
+                -e MYSQL_DATABASE=hotel_management \
+                -v hotel-mysql-data:/var/lib/mysql \
+                mysql:8.4
+            else
+              docker start hotel-mysql >/dev/null
+            fi
+            for i in $(seq 1 30); do
+              docker exec hotel-mysql mysqladmin ping -h 127.0.0.1 -uroot -p"$DB_PASSWORD" --silent 2>/dev/null && break
+              sleep 3
+            done
+
+            echo "==> Stopping old app container (if running)"
+            docker stop hotel-app 2>/dev/null || true
+            docker rm hotel-app 2>/dev/null || true
+
+            echo "==> Starting new app container"
+            docker run -d --name hotel-app \
+              --network hotel-net \
+              --restart unless-stopped \
+              -p 8080:8080 \
+              -e SPRING_PROFILES_ACTIVE=dev \
+              -e DB_URL="jdbc:mysql://hotel-mysql:3306/hotel_management?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC" \
+              -e DB_USERNAME=root \
+              -e DB_PASSWORD="$DB_PASSWORD" \
+              "$IMAGE"
+
+            echo "==> Removing old images"
+            docker image prune -f
+
+            echo "==> Waiting for the app to start"
+            for i in $(seq 1 30); do
+              if curl -fs http://localhost:8080/actuator/health | grep -q UP; then
+                echo "App is UP"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "App did not start. Last log lines:"
+            docker logs --tail 50 hotel-app
+            exit 1
