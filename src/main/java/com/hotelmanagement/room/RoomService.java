@@ -71,6 +71,6 @@ public class RoomService {
     @Transactional
     public void delete(Long id) {
         Room room = EntityLookup.require(repository, id, "Room");
-        repository.delete(room); // soft delete through @SQLDelete
+        room.markDeleted();
     }
 }
