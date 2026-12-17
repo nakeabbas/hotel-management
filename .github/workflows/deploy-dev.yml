@@ -38,6 +38,20 @@ jobs:
           push: true
           tags: ${{ env.IMAGE }}
 
+      # TEMPORARY: remove this step once deploy works
+      - name: Debug SSH (temporary)
+        env:
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          echo "user length: ${#USER_NAME}  (should be 6 for ubuntu)"
+          echo "host length: ${#HOST}  (should be 14 for 16.179.119.111)"
+          printf '%s\n' "$KEY" > key.pem && chmod 600 key.pem
+          echo "key fingerprint:"; ssh-keygen -lf key.pem || echo "KEY IS NOT VALID"
+          ssh -v -i key.pem -o StrictHostKeyChecking=no -o BatchMode=yes "$USER_NAME@$HOST" 'echo SSH WORKS' 2>&1 | tail -25
+          rm -f key.pem
+
       - name: Deploy on EC2
         uses: appleboy/ssh-action@v1
         with:
